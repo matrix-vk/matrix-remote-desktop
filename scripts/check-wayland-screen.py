@@ -1,0 +1,138 @@
+"""Exercise the production capture and control adapters on an isolated GNOME display."""
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pyatspi
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop" / "ubuntu"))
+from client import FRAME_BYTES, HEIGHT, WIDTH, Gdk, GLib, Gst, Gtk, Portal, capture_pipeline
+
+
+def children(node):
+    yield node
+    for index in range(node.childCount):
+        child = node.getChildAtIndex(index)
+        if child:
+            yield from children(child)
+
+
+def consent(portal):
+    # Use the actual portal dialog in the disposable display. The test never saves a grant.
+    deadline = time.monotonic() + 20
+    delivered = False
+    try:
+        while time.monotonic() < deadline:
+            desktop = pyatspi.Registry.getDesktop(0)
+            for app in desktop:
+                for window in app:
+                    if window.name != "Remote Desktop":
+                        continue
+                    widgets = list(children(window))
+                    for widget in widgets:
+                        if widget.name == "Allow Remote Interaction" and widget.getRoleName() in ("toggle button", "switch"):
+                            if not widget.getState().contains(pyatspi.STATE_CHECKED):
+                                widget.queryAction().doAction(0)
+                    for widget in widgets:
+                        if (widget.name == "Share" and widget.getRoleName() == "push button"
+                                and widget.getState().contains(pyatspi.STATE_SENSITIVE)):
+                            delivered = widget.queryAction().doAction(0)
+                            if delivered:
+                                return
+            time.sleep(0.2)
+    finally:
+        if not delivered:
+            print("The GNOME screen-sharing dialog did not accept consent in the test session.", file=sys.stderr)
+            GLib.idle_add(portal.close)
+
+
+def wait_for(predicate, message):
+    context = GLib.MainContext.default()
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        while context.pending():
+            context.iteration(False)
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise RuntimeError(message)
+
+
+def check():
+    if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.environ.get("WAYLAND_DISPLAY") != "mrd-acceptance"):
+        raise RuntimeError("This check requires the disposable Wayland display created by the workflow.")
+    Gst.init(None)
+    window = Gtk.Window(title="Matrix Wayland acceptance fixture")
+    surface = Gtk.DrawingArea()
+    surface.set_can_focus(True)
+    window.add(surface)
+    window.fullscreen()
+    events = {"move": False, "click": False, "key": False}
+
+    def paint(_widget, context):
+        context.set_source_rgb(0.75, 0.125, 0.5)
+        context.paint()
+
+    def move(_widget, event):
+        events["move"] = abs(event.x - 320) < 8 and abs(event.y - 240) < 8
+
+    def click(_widget, event):
+        events["click"] = event.button == 1 and abs(event.x - 320) < 8 and abs(event.y - 240) < 8
+
+    def key(_widget, event):
+        events["key"] = Gdk.keyval_to_unicode(event.keyval) == ord("m")
+
+    surface.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
+    surface.connect("draw", paint)
+    surface.connect("motion-notify-event", move)
+    surface.connect("button-press-event", click)
+    surface.connect("key-press-event", key)
+    window.show_all()
+    surface.grab_focus()
+    wait_for(window.is_active, "The fixture did not take focus before requesting sharing.")
+
+    portal = Portal(True, lambda: None)
+    pipeline = None
+    try:
+        threading.Thread(target=consent, args=(portal,), daemon=True).start()
+        portal.start()
+        if tuple(portal.logical_size) != (1280, 720):
+            raise RuntimeError(f"Unexpected test monitor size: {portal.logical_size}")
+        pipeline = capture_pipeline(portal)
+        if pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+            raise RuntimeError("The portal's PipeWire stream could not start.")
+        sink = pipeline.get_by_name("frames")
+
+        def captured_fixture():
+            sample = sink.emit("try-pull-sample", 0)
+            if not sample:
+                return False
+            buffer = sample.get_buffer()
+            if buffer.get_size() != FRAME_BYTES:
+                raise RuntimeError("Unexpected captured frame size.")
+            blue, green, red, _padding = buffer.extract_dup((200 * WIDTH + 300) * 4, 4)
+            return 110 <= blue <= 145 and 15 <= green <= 50 and 170 <= red <= 210
+
+        wait_for(captured_fixture, "The real PipeWire stream did not show the fixture's color.")
+        wait_for(window.is_active, "The fixture did not regain focus after consent.")
+        rectangle = (0, 0, WIDTH, HEIGHT)
+        portal.input({"kind": 1, "x": 160, "y": 120}, rectangle)
+        wait_for(lambda: events["move"], "The cursor did not move to the expected fixture point.")
+        portal.input({"kind": 2, "x": 160, "y": 120}, rectangle)
+        wait_for(lambda: events["click"], "The fixture did not receive the native click.")
+        portal.input({"kind": 3, "character": ord("m")}, rectangle)
+        wait_for(lambda: events["key"], "The fixture did not receive the native key.")
+        print("GNOME Wayland captured the expected pixels and delivered motion, click, and key events.")
+    finally:
+        if pipeline is not None:
+            pipeline.set_state(Gst.State.NULL)
+        portal.close()
+        window.destroy()
+
+
+if __name__ == "__main__":
+    check()

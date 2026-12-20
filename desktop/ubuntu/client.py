@@ -28,6 +28,15 @@ WIDTH, HEIGHT = 640, 360
 FRAME_BYTES = WIDTH * HEIGHT * 4
 
 
+def capture_pipeline(portal):
+    return Gst.parse_launch(
+        f"pipewiresrc name=capture fd={portal.fd} path={portal.node} ! "
+        "videoconvert ! videoscale add-borders=true ! videorate ! "
+        f"video/x-raw,format=BGRx,width={WIDTH},height={HEIGHT},pixel-aspect-ratio=1/1,framerate=6/1 ! "
+        "appsink name=frames max-buffers=1 drop=true sync=false"
+    )
+
+
 class Portal:
     def __init__(self, control, on_closed):
         self.control = control
@@ -275,12 +284,7 @@ class Stream:
             self.deliveries.release()
 
     def capture(self):
-        self.pipeline = Gst.parse_launch(
-            f"pipewiresrc name=capture fd={self.portal.fd} path={self.portal.node} ! "
-            "videoconvert ! videoscale add-borders=true ! videorate ! "
-            f"video/x-raw,format=BGRx,width={WIDTH},height={HEIGHT},pixel-aspect-ratio=1/1,framerate=6/1 ! "
-            "appsink name=frames max-buffers=1 drop=true sync=false"
-        )
+        self.pipeline = capture_pipeline(self.portal)
         bus = self.pipeline.get_bus()
         bus.add_signal_watch()
         bus.connect("message::error", self.capture_error)
