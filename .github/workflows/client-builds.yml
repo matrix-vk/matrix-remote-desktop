@@ -58,8 +58,8 @@ jobs:
           ditto -x -k release-assets/macos-${{ matrix.arch }}.zip target/macos-roundtrip
           app='target/macos-roundtrip/Matrix Remote Desktop.app'
           codesign --verify --deep --strict "$app"
-          lipo -verify_arch ${{ matrix.arch }} "$app/Contents/MacOS/Matrix Remote Desktop"
-          lipo -verify_arch ${{ matrix.arch }} "$app/Contents/MacOS/matrix-connect"
+          test "$(lipo -archs "$app/Contents/MacOS/Matrix Remote Desktop")" = "${{ matrix.arch }}"
+          test "$(lipo -archs "$app/Contents/MacOS/matrix-connect")" = "${{ matrix.arch }}"
           python3 scripts/check-build-paths.py "$app/Contents/MacOS/Matrix Remote Desktop" "$app/Contents/MacOS/matrix-connect"
       - name: Download and open two Mac instance packages
         shell: bash

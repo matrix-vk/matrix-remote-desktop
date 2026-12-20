@@ -224,7 +224,8 @@ async def verify_macos(instances, packages, scratch, ca, arch):
         require(json.loads(document.read_text("utf-8")) == instance.binding, "Incorrect macOS launch document")
         run("codesign", "--verify", "--deep", "--strict", app)
         for executable in ("Matrix Remote Desktop", "matrix-connect"):
-            run("lipo", "-verify_arch", arch, app / "Contents" / "MacOS" / executable)
+            architecture = run("lipo", "-archs", app / "Contents" / "MacOS" / executable, capture=True).strip()
+            require(architecture == arch, f"Unexpected architecture for {executable}: {architecture}")
         documents.append(document)
         apps.append(app)
 
