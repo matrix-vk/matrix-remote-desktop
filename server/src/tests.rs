@@ -229,15 +229,20 @@ async fn published_downloads_embed_only_their_own_binding_and_preserve_mac_bundl
         );
         let mut zip = zip::ZipArchive::new(Cursor::new(response.bytes().await.unwrap())).unwrap();
         let mut binding = Vec::new();
-        zip.by_name(name)
-            .unwrap()
-            .read_to_end(&mut binding)
-            .unwrap();
+        let binding_header = {
+            let mut entry = zip.by_name(name).unwrap();
+            entry.read_to_end(&mut binding).unwrap();
+            entry.header_start()
+        };
         assert_eq!(
             serde_json::from_slice::<Value>(&binding).unwrap(),
             serde_json::to_value(app._deployment.binding()).unwrap()
         );
         if target.starts_with("macos/") {
+            let source_name = format!("{}.zip", target.replace('/', "-"));
+            let source_file = fs::File::open(bundle.path().join(source_name)).unwrap();
+            let source = zip::ZipArchive::new(source_file).unwrap();
+            assert_eq!(binding_header, source.central_directory_start());
             let executable = zip
                 .by_name("Matrix Remote Desktop.app/Contents/MacOS/matrix-connect")
                 .unwrap();

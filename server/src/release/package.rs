@@ -45,9 +45,10 @@ fn windows(mut client: File, output: File, binding: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn macos(mut source: File, output: &Path, binding: &[u8]) -> Result<()> {
+fn macos(source: File, output: &Path, binding: &[u8]) -> Result<()> {
+    let mut source = ZipArchive::new(source)?;
     {
-        let mut zip = ZipArchive::new(&mut source)?;
+        let zip = &mut source;
         ensure!(zip.len() <= 4096, "too many macOS archive entries");
         let mut names = HashSet::new();
         for index in 0..zip.len() {
@@ -76,15 +77,10 @@ fn macos(mut source: File, output: &Path, binding: &[u8]) -> Result<()> {
         }
     }
 
-    let mut archive = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(output)?;
-    source.rewind()?;
-    io::copy(&mut source, &mut archive)?;
-    // Append only beside the bundle. Preserve the original app entries and their metadata.
-    let mut zip = ZipWriter::new_append(archive)?;
+    // Streaming extractors stop at the first central directory. Copy the local records
+    // and their metadata verbatim, then write a single directory after the binding.
+    let mut zip = ZipWriter::new(File::create_new(output)?);
+    zip.merge_archive(source)?;
     zip.start_file("Connect.mrdconnect", zip_options())?;
     zip.write_all(binding)?;
     zip.finish()?.sync_all()?;
