@@ -135,14 +135,6 @@ fn ubuntu(
         tempfile::tempfile_in(parent)?,
         Compression::default(),
     ));
-    let launcher_source = include_bytes!("../../../desktop/ubuntu/client.py");
-    append_file(
-        &mut data,
-        &format!("{install_dir}/client.py"),
-        0o644,
-        launcher_source.len() as u64,
-        &launcher_source[..],
-    )?;
     for path in [
         "opt",
         "opt/matrix-remote-desktop",
@@ -157,6 +149,14 @@ fn ubuntu(
         header.set_size(0);
         data.append_data(&mut header, path, io::empty())?;
     }
+    let launcher_source = include_bytes!("../../../desktop/ubuntu/client.py");
+    append_file(
+        &mut data,
+        &format!("{install_dir}/client.py"),
+        0o644,
+        launcher_source.len() as u64,
+        &launcher_source[..],
+    )?;
     append_file(
         &mut data,
         &format!("{install_dir}/matrix-connect"),

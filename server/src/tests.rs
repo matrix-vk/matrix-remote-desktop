@@ -276,13 +276,26 @@ async fn published_downloads_embed_only_their_own_binding_and_preserve_mac_bundl
     assert_eq!(entries[1].0, b"control.tar.gz");
     assert_eq!(entries[2].0, b"data.tar.gz");
     let id = other._deployment.instance_info().instance_id;
+    let install_dir = format!("opt/matrix-remote-desktop/{id}");
+    let install_dir = Path::new(&install_dir);
     let mut data = tar::Archive::new(flate2::read::GzDecoder::new(&entries[2].1[..]));
+    let mut directory_seen = false;
+    let mut client_seen = false;
     let mut installed_binding = None;
     let mut desktop_entry = None;
     for entry in data.entries().unwrap() {
         let mut entry = entry.unwrap();
         let path = entry.path().unwrap();
-        if path == Path::new(&format!("opt/matrix-remote-desktop/{id}/instance.json")) {
+        if path == install_dir {
+            assert!(entry.header().entry_type().is_dir());
+            directory_seen = true;
+        } else if path == install_dir.join("client.py") {
+            assert!(
+                directory_seen,
+                "dpkg requires the directory before its files"
+            );
+            client_seen = true;
+        } else if path == install_dir.join("instance.json") {
             installed_binding = Some(serde_json::from_reader::<_, Value>(entry).unwrap());
         } else if path
             == Path::new(&format!(
@@ -294,6 +307,10 @@ async fn published_downloads_embed_only_their_own_binding_and_preserve_mac_bundl
             desktop_entry = Some(contents);
         }
     }
+    assert!(
+        client_seen,
+        "Ubuntu launcher must be included in the package"
+    );
     assert_eq!(
         installed_binding.unwrap(),
         serde_json::to_value(other._deployment.binding()).unwrap()

@@ -23,6 +23,8 @@ def consent(portal):
     # Use the actual portal dialog in the disposable display. The test never saves a grant.
     deadline = time.monotonic() + 20
     delivered = False
+    toggle_requested = False
+    dialog_widgets = []
     try:
         while time.monotonic() < deadline:
             desktop = pyatspi.Registry.getDesktop(0)
@@ -31,10 +33,21 @@ def consent(portal):
                     if window.name != "Remote Desktop":
                         continue
                     widgets = list(children(window))
+                    switches = []
                     for widget in widgets:
-                        if widget.name == "Allow Remote Interaction" and widget.getRoleName() in ("toggle button", "switch"):
-                            if not widget.getState().contains(pyatspi.STATE_CHECKED):
-                                widget.queryAction().doAction(0)
+                        try:
+                            action = widget.queryAction()
+                        except NotImplementedError:
+                            continue
+                        if (action.nActions and action.getName(0) == "toggle"
+                                and widget.getState().contains(pyatspi.STATE_VISIBLE)
+                                and "clipboard" not in widget.name.casefold()):
+                            switches.append((widget, action))
+                    if len(switches) != 1 or not switches[0][0].getState().contains(pyatspi.STATE_CHECKED):
+                        dialog_widgets = [(widget.getRoleName(), widget.name) for widget in widgets if widget.name]
+                        if len(switches) == 1 and not toggle_requested:
+                            toggle_requested = switches[0][1].doAction(0)
+                        continue
                     for widget in widgets:
                         if (widget.name == "Share" and widget.getRoleName() == "push button"
                                 and widget.getState().contains(pyatspi.STATE_SENSITIVE)):
@@ -44,7 +57,7 @@ def consent(portal):
             time.sleep(0.2)
     finally:
         if not delivered:
-            print("The GNOME screen-sharing dialog did not accept consent in the test session.", file=sys.stderr)
+            print(f"The GNOME screen-sharing dialog did not accept consent. Widgets: {dialog_widgets}", file=sys.stderr)
             GLib.idle_add(portal.close)
 
 
