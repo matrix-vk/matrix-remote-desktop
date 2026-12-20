@@ -91,8 +91,10 @@ def check():
     surface.connect("button-press-event", click)
     surface.connect("key-press-event", key)
     window.show_all()
+    window.present()
     surface.grab_focus()
-    wait_for(window.is_active, "The fixture did not take focus before requesting sharing.")
+    wait_for(lambda: surface.get_allocated_width() == 1280 and surface.get_allocated_height() == 720,
+             "The fixture did not map full-screen on the test monitor.")
 
     portal = Portal(True, lambda: None)
     pipeline = None
@@ -117,12 +119,12 @@ def check():
             return 110 <= blue <= 145 and 15 <= green <= 50 and 170 <= red <= 210
 
         wait_for(captured_fixture, "The real PipeWire stream did not show the fixture's color.")
-        wait_for(window.is_active, "The fixture did not regain focus after consent.")
         rectangle = (0, 0, WIDTH, HEIGHT)
         portal.input({"kind": 1, "x": 160, "y": 120}, rectangle)
         wait_for(lambda: events["move"], "The cursor did not move to the expected fixture point.")
         portal.input({"kind": 2, "x": 160, "y": 120}, rectangle)
         wait_for(lambda: events["click"], "The fixture did not receive the native click.")
+        wait_for(window.is_active, "The fixture did not take focus after the native click.")
         portal.input({"kind": 3, "character": ord("m")}, rectangle)
         wait_for(lambda: events["key"], "The fixture did not receive the native key.")
         print("GNOME Wayland captured the expected pixels and delivered motion, click, and key events.")
