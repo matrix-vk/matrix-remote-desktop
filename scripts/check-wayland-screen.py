@@ -6,6 +6,8 @@ import threading
 import time
 from pathlib import Path
 
+import gi
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop" / "ubuntu"))
 from client import FRAME_BYTES, HEIGHT, WIDTH, Gdk, GLib, Gst, Gtk, Portal, capture_pipeline
 import pyatspi
@@ -77,6 +79,7 @@ def check():
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("WAYLAND_DISPLAY") != "mrd-acceptance"):
         raise RuntimeError("This check requires the disposable Wayland display created by the workflow.")
+    gi.require_foreign("cairo")
     Gst.init(None)
     window = Gtk.Window(title="Matrix Wayland acceptance fixture")
     surface = Gtk.DrawingArea()
@@ -120,8 +123,15 @@ def check():
         if pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
             raise RuntimeError("The portal's PipeWire stream could not start.")
         sink = pipeline.get_by_name("frames")
+        bus = pipeline.get_bus()
+        last_color = None
 
         def captured_fixture():
+            nonlocal last_color
+            failure = bus.pop_filtered(Gst.MessageType.ERROR)
+            if failure:
+                error, details = failure.parse_error()
+                raise RuntimeError(f"PipeWire test stream failed: {error.message} ({details})")
             sample = sink.emit("try-pull-sample", 0)
             if not sample:
                 return False
@@ -129,9 +139,14 @@ def check():
             if buffer.get_size() != FRAME_BYTES:
                 raise RuntimeError("Unexpected captured frame size.")
             blue, green, red, _padding = buffer.extract_dup((200 * WIDTH + 300) * 4, 4)
+            last_color = (red, green, blue)
             return 110 <= blue <= 145 and 15 <= green <= 50 and 170 <= red <= 210
 
-        wait_for(captured_fixture, "The real PipeWire stream did not show the fixture's color.")
+        try:
+            wait_for(captured_fixture, "The real PipeWire stream did not show the fixture's color.")
+        except RuntimeError:
+            print(f"Last fixture pixel RGB: {last_color}", file=sys.stderr)
+            raise
         rectangle = (0, 0, WIDTH, HEIGHT)
         portal.input({"kind": 1, "x": 160, "y": 120}, rectangle)
         wait_for(lambda: events["move"], "The cursor did not move to the expected fixture point.")

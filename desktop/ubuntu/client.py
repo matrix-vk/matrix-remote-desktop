@@ -32,7 +32,7 @@ FRAME_BYTES = WIDTH * HEIGHT * 4
 def capture_pipeline(portal):
     return Gst.parse_launch(
         f"pipewiresrc name=capture fd={portal.fd} path={portal.node} ! "
-        "videoconvert ! videoscale add-borders=true ! videorate ! "
+        "videoconvert ! videoscale add-borders=true ! videorate drop-only=true ! "
         f"video/x-raw,format=BGRx,width={WIDTH},height={HEIGHT},pixel-aspect-ratio=1/1,framerate=6/1 ! "
         "appsink name=frames max-buffers=1 drop=true sync=false"
     )
