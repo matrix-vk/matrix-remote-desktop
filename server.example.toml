@@ -1,0 +1,14 @@
+public_base_url = "https://remote.example.org"
+public_listen = "127.0.0.1:8080"
+admin_listen = "127.0.0.1:8081"
+data_dir = "var/instance"
+display_name = "Matrix Remote Desktop"
+
+# Add the browser-facing Host when using a different SSH tunnel port or a private proxy.
+# admin_hosts = ["localhost:18081", "admin.example.org"]
+
+# Paths are relative to this configuration file.
+# [release]
+# bundle_dir = "release-assets"
+# trusted_public_key = "<32-byte Ed25519 public key in hexadecimal>"
+# allow_development = true

@@ -1,0 +1,7 @@
+/target/
+/web/node_modules/
+/web/dist/
+/var/
+/server.toml
+/instance.json
+/release-assets/

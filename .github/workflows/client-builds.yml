@@ -1,0 +1,150 @@
+name: Client packages and instance binding
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "protocol/**"
+      - "server/**"
+      - "web/**"
+      - "scripts/**"
+      - "Cargo.*"
+      - ".github/workflows/client-builds.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            rust_target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm --prefix web ci && npm --prefix web run build
+      - name: Build and verify native bundle
+        shell: bash
+        run: |
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/mrd"$'\x1f'"--remap-path-prefix=$HOME=/build"
+          rustup target add ${{ matrix.rust_target }}
+          cargo build --locked --release -p matrix-connect -p matrix-server --target ${{ matrix.rust_target }}
+          version=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "matrix-connect"))')
+          mkdir -p release-assets
+          bash desktop/macos/build-app.sh ${{ matrix.arch }} target/${{ matrix.rust_target }}/release/matrix-connect "$version" target/macos-app
+          bash desktop/macos/archive-app.sh 'target/macos-app/Matrix Remote Desktop.app' release-assets/macos-${{ matrix.arch }}.zip
+          ditto -x -k release-assets/macos-${{ matrix.arch }}.zip target/macos-roundtrip
+          app='target/macos-roundtrip/Matrix Remote Desktop.app'
+          codesign --verify --deep --strict "$app"
+          lipo -verify_arch ${{ matrix.arch }} "$app/Contents/MacOS/Matrix Remote Desktop"
+          lipo -verify_arch ${{ matrix.arch }} "$app/Contents/MacOS/matrix-connect"
+          python3 scripts/check-build-paths.py "$app/Contents/MacOS/Matrix Remote Desktop" "$app/Contents/MacOS/matrix-connect"
+      - name: Download and open two Mac instance packages
+        shell: bash
+        run: |
+          if ! brew list --versions openssl@3 >/dev/null; then
+            brew install openssl@3
+          fi
+          python3 scripts/check-installed-client.py \
+            --server target/${{ matrix.rust_target }}/release/matrix-server \
+            --asset release-assets/macos-${{ matrix.arch }}.zip \
+            --arch ${{ matrix.arch }} --output target/package-acceptance \
+            --openssl "$(brew --prefix openssl@3)/bin/openssl"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-instance-acceptance
+          path: target/package-acceptance/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-development
+          path: release-assets/macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2022
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:GITHUB_WORKSPACE=/mrd", "--remap-path-prefix=$env:USERPROFILE=/build", "--remap-path-prefix=$($env:USERPROFILE.Replace('\','/'))=/build") -join [char]31
+          cargo build --locked --release -p matrix-connect
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-build-paths.py target/release/matrix-connect.exe
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory release-assets | Out-Null
+          Copy-Item target/release/matrix-connect.exe release-assets/windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-development
+          path: release-assets/windows-x64.exe
+          if-no-files-found: error
+  ubuntu:
+    needs: macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm --prefix web ci && npm --prefix web run build
+      - run: cargo test --locked --workspace
+      - run: |
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/mrd"$'\x1f'"--remap-path-prefix=$HOME=/build"
+          cargo build --locked --release -p matrix-connect -p matrix-server
+      - run: |
+          install -D target/release/matrix-connect release-assets/ubuntu-amd64
+          ldd release-assets/ubuntu-amd64
+          python3 scripts/check-build-paths.py release-assets/ubuntu-amd64
+      - name: Install and launch two Ubuntu instance packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-x11 libglib2.0-bin xauth xterm xvfb
+          dbus-run-session -- xvfb-run -a python3 scripts/check-installed-client.py \
+            --server target/release/matrix-server \
+            --asset release-assets/ubuntu-amd64 \
+            --arch amd64 --output target/package-acceptance
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-amd64-instance-acceptance
+          path: target/package-acceptance/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-amd64-development
+          path: release-assets/ubuntu-amd64
+          if-no-files-found: error
