@@ -178,6 +178,9 @@ def check():
         window.present()
         surface.grab_focus()
         wait_for(window.is_active, "The fixture did not take focus after initializing the virtual seat.")
+        # Mutter can focus a mapped window before the opening animation finishes scaling it.
+        settled_at = time.monotonic() + 1
+        wait_for(lambda: time.monotonic() >= settled_at, "The test window did not finish opening.")
         events["key"] = False
         portal.input({"kind": 2, "x": 160, "y": 120}, rectangle)
         wait_for(lambda: events["click"], "The fixture did not receive the native click.")
