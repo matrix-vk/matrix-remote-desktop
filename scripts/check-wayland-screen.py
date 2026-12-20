@@ -87,16 +87,19 @@ def check():
     window.add(surface)
     window.fullscreen()
     events = {"move": False, "click": False, "key": False}
+    pointer_events = []
 
     def paint(_widget, context):
         context.set_source_rgb(0.75, 0.125, 0.5)
         context.paint()
 
     def move(_widget, event):
-        events["move"] = abs(event.x - 320) < 8 and abs(event.y - 240) < 8
+        pointer_events.append(("move", event.x, event.y))
+        events["move"] |= abs(event.x - 360) < 8 and abs(event.y - 280) < 8
 
     def click(_widget, event):
-        events["click"] = event.button == 1 and abs(event.x - 320) < 8 and abs(event.y - 240) < 8
+        pointer_events.append(("click", event.x, event.y))
+        events["click"] |= event.button == 1 and abs(event.x - 320) < 8 and abs(event.y - 240) < 8
 
     def key(_widget, event):
         events["key"] = Gdk.keyval_to_unicode(event.keyval) == ord("m")
@@ -147,15 +150,19 @@ def check():
         except RuntimeError:
             print(f"Last fixture pixel RGB: {last_color}", file=sys.stderr)
             raise
+        print("The PipeWire stream contains the expected fixture pixels.")
         rectangle = (0, 0, WIDTH, HEIGHT)
-        portal.input({"kind": 1, "x": 160, "y": 120}, rectangle)
-        wait_for(lambda: events["move"], "The cursor did not move to the expected fixture point.")
         portal.input({"kind": 2, "x": 160, "y": 120}, rectangle)
         wait_for(lambda: events["click"], "The fixture did not receive the native click.")
         wait_for(window.is_active, "The fixture did not take focus after the native click.")
+        portal.input({"kind": 1, "x": 180, "y": 140}, rectangle)
+        wait_for(lambda: events["move"], "The cursor did not move to the expected fixture point.")
         portal.input({"kind": 3, "character": ord("m")}, rectangle)
         wait_for(lambda: events["key"], "The fixture did not receive the native key.")
         print("GNOME Wayland captured the expected pixels and delivered motion, click, and key events.")
+    except RuntimeError:
+        print(f"Fixture pointer events: {pointer_events[-8:]}; active: {window.is_active()}", file=sys.stderr)
+        raise
     finally:
         if pipeline is not None:
             pipeline.set_state(Gst.State.NULL)
