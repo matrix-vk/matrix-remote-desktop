@@ -298,7 +298,7 @@ async fn published_downloads_embed_only_their_own_binding_and_preserve_mac_bundl
         installed_binding.unwrap(),
         serde_json::to_value(other._deployment.binding()).unwrap()
     );
-    assert!(desktop_entry.unwrap().contains(&format!("Exec=/opt/matrix-remote-desktop/{id}/matrix-connect /opt/matrix-remote-desktop/{id}/instance.json")));
+    assert!(desktop_entry.unwrap().contains(&format!("Exec=/usr/bin/python3 /opt/matrix-remote-desktop/{id}/client.py /opt/matrix-remote-desktop/{id}/instance.json")));
     let arbitrary = http
         .get(format!("{}/downloads/0.1.7/macos/unknown", app.public))
         .send()

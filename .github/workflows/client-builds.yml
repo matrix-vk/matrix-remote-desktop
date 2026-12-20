@@ -82,6 +82,11 @@ jobs:
           name: macos-${{ matrix.arch }}-development
           path: release-assets/macos-${{ matrix.arch }}.zip
           if-no-files-found: error
+      - name: Verify assistance and screen relay on native macOS
+        shell: bash
+        run: |
+          export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/mrd"$'\x1f'"--remap-path-prefix=$HOME=/build"
+          cargo test --locked --release --workspace --target ${{ matrix.rust_target }}
   windows:
     runs-on: windows-2022
     env:
@@ -133,7 +138,7 @@ jobs:
       - name: Install and launch two Ubuntu instance packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-x11 libglib2.0-bin xauth xterm xvfb
+          sudo apt-get install -y dbus-x11 libglib2.0-bin xauth xvfb
           dbus-run-session -- xvfb-run -a python3 scripts/check-installed-client.py \
             --server target/release/matrix-server \
             --asset release-assets/ubuntu-amd64 \

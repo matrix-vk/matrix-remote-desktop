@@ -6,6 +6,67 @@ private let screenWidth = 640
 private let screenHeight = 360
 private let frameBytes = screenWidth * screenHeight * 4
 
+@MainActor
+private struct PrimaryDisplay {
+    let id: CGDirectDisplayID
+    let bounds: CGRect
+    let picture: CGRect
+    let configuration: SCStreamConfiguration
+    let filter: SCContentFilter
+
+    init() async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let id = CGMainDisplayID()
+        let bounds = CGDisplayBounds(id)
+        guard let display = content.displays.first(where: { $0.displayID == id }),
+              bounds.width > 0, bounds.height > 0 else { throw CocoaError(.featureUnsupported) }
+        let scale = min(CGFloat(screenWidth) / bounds.width, CGFloat(screenHeight) / bounds.height)
+        let width = max(1, Int((bounds.width * scale).rounded()))
+        let height = max(1, Int((bounds.height * scale).rounded()))
+        self.id = id
+        self.bounds = bounds
+        picture = CGRect(x: (screenWidth - width) / 2, y: (screenHeight - height) / 2, width: width, height: height)
+        configuration = SCStreamConfiguration()
+        configuration.width = width
+        configuration.height = height
+        configuration.showsCursor = true
+        filter = SCContentFilter(display: display, excludingWindows: [])
+    }
+
+    var isAvailable: Bool {
+        CGPreflightScreenCaptureAccess() && CGMainDisplayID() == id && CGDisplayBounds(id) == bounds
+    }
+
+    func frame() async throws -> Data {
+        guard isAvailable else { throw CocoaError(.featureUnsupported) }
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        var frame = Data(count: frameBytes)
+        try frame.withUnsafeMutableBytes { (pixels: UnsafeMutableRawBufferPointer) in
+            let flags = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue).union(.byteOrder32Little)
+            guard let context = CGContext(data: pixels.baseAddress, width: screenWidth, height: screenHeight,
+                                          bitsPerComponent: 8, bytesPerRow: screenWidth * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: flags.rawValue) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            let destination = CGRect(x: picture.minX, y: CGFloat(screenHeight) - picture.maxY, width: picture.width, height: picture.height)
+            context.draw(image, in: destination)
+        }
+        return frame
+    }
+}
+
+@MainActor
+func nativeScreenCapabilities() async -> [String: Bool] {
+    let permission = CGPreflightScreenCaptureAccess()
+    var captured = false
+    if permission, let display = try? await PrimaryDisplay(), let frame = try? await display.frame() {
+        captured = stride(from: 0, to: frame.count, by: 4).contains {
+            frame[$0] != 0 || frame[$0 + 1] != 0 || frame[$0 + 2] != 0
+        }
+    }
+    return ["screen_recording": permission, "accessibility": AXIsProcessTrusted(), "captured_nonblack_frame": captured]
+}
+
 struct ScreenInputEvent: Codable {
     let kind: Int
     let x: UInt32
@@ -157,8 +218,14 @@ final class NativeScreen: NSObject, NSWindowDelegate {
             if data.isEmpty { handle.readabilityHandler = nil }
             DispatchQueue.main.async { self?.read(data) }
         }
-        try worker.run()
-        try input.fileHandleForWriting.write(contentsOf: header + Data([10]))
+        do {
+            try worker.run()
+            try input.fileHandleForWriting.write(contentsOf: header + Data([10]))
+        } catch {
+            output.fileHandleForReading.readabilityHandler = nil
+            if worker.isRunning { worker.terminate() }
+            throw error
+        }
         let manager = NSWorkspace.shared.notificationCenter
         for notification in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             lifecycleObservers.append(manager.addObserver(forName: notification, object: nil, queue: .main) { [weak self] _ in
@@ -237,34 +304,13 @@ final class NativeScreen: NSObject, NSWindowDelegate {
 
     private func share() async {
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            let id = CGMainDisplayID()
-            guard let display = content.displays.first(where: { $0.displayID == id }) else { stop(); return }
-            displayID = id
-            let originalBounds = CGDisplayBounds(id)
-            displayBounds = originalBounds
-            let scale = min(CGFloat(screenWidth) / originalBounds.width, CGFloat(screenHeight) / originalBounds.height)
-            let width = max(1, Int((originalBounds.width * scale).rounded()))
-            let height = max(1, Int((originalBounds.height * scale).rounded()))
-            picture = CGRect(x: (screenWidth - width) / 2, y: (screenHeight - height) / 2, width: width, height: height)
-            let configuration = SCStreamConfiguration()
-            configuration.width = width
-            configuration.height = height
-            configuration.showsCursor = true
-            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let display = try await PrimaryDisplay()
+            displayID = display.id
+            displayBounds = display.bounds
+            picture = display.picture
             while !Task.isCancelled && !stopped {
-                guard CGPreflightScreenCaptureAccess(), CGMainDisplayID() == id, CGDisplayBounds(id) == originalBounds else { break }
-                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+                let frame = try await display.frame()
                 guard !Task.isCancelled && !stopped else { break }
-                var frame = Data(count: frameBytes)
-                frame.withUnsafeMutableBytes { (pixels: UnsafeMutableRawBufferPointer) in
-                    let flags = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue).union(.byteOrder32Little)
-                    let context = CGContext(data: pixels.baseAddress, width: screenWidth, height: screenHeight,
-                                            bitsPerComponent: 8, bytesPerRow: screenWidth * 4,
-                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: flags.rawValue)
-                    let destination = CGRect(x: picture.minX, y: CGFloat(screenHeight) - picture.maxY, width: picture.width, height: picture.height)
-                    context?.draw(image, in: destination)
-                }
                 write(frame)
                 try await Task.sleep(for: .milliseconds(145))
             }

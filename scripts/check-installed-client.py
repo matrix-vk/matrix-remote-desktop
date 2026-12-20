@@ -237,6 +237,10 @@ async def verify_macos(instances, packages, scratch, ca, arch):
             try:
                 check_macos_handler(app, documents, scratch)
                 await check_pair(instances, "macos", lambda index: run("open", documents[index]))
+                capabilities = scratch / "native-capabilities.json"
+                capabilities.touch()
+                run("open", "-g", "-n", "-W", "--stdout", capabilities, app, "--args", "--native-capabilities", timeout=45)
+                return json.loads(capabilities.read_text(encoding="utf-8"))
             finally:
                 run(LSREGISTER, "-u", app)
     finally:
@@ -292,6 +296,8 @@ async def verify_ubuntu(instances, packages, scratch, ca):
             launcher.append(Path("/usr/share/applications") / f"{name}.desktop")
         environment = os.environ | {"SSL_CERT_FILE": str(ca), "XDG_DATA_HOME": str(scratch / "client-data")}
         await check_pair(instances, "ubuntu", lambda index: run("gio", "launch", launcher[index], env=environment))
+        client = Path("/opt/matrix-remote-desktop") / instances[0].id / "client.py"
+        return json.loads(run("/usr/bin/python3", client, "--native-capabilities", env=environment, capture=True))
     finally:
         run("sudo", "-n", "apt-get", "remove", "-y", *names, timeout=120)
 
@@ -313,11 +319,12 @@ async def verify(args, os_name):
                         for instance in instances]
             require(instances[0].id != instances[1].id, "Instance UUIDs must differ")
             if os_name == "macos":
-                await verify_macos(instances, packages, scratch, ca, args.arch)
+                native_capabilities = await verify_macos(instances, packages, scratch, ca, args.arch)
             else:
-                await verify_ubuntu(instances, packages, scratch, ca)
+                native_capabilities = await verify_ubuntu(instances, packages, scratch, ca)
+    print(f"Native desktop capabilities: {json.dumps(native_capabilities, sort_keys=True)}", flush=True)
     report = {"platform": os_name, "arch": args.arch, "version": version,
-              "online_after_a": [1, 0], "online_after_b": [1, 1]}
+              "online_after_a": [1, 0], "online_after_b": [1, 1], "native_capabilities": native_capabilities}
     (output / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 

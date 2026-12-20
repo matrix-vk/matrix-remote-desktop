@@ -111,12 +111,12 @@ fn ubuntu(
     let install_dir = format!("opt/matrix-remote-desktop/{id}");
     let control = format!(
         "Package: {package_name}\nVersion: {version}\nArchitecture: amd64\nSection: net\nPriority: optional\n\
-         Depends: libc6 (>= 2.39), libgcc-s1, ca-certificates, x-terminal-emulator\n\
+         Depends: libc6 (>= 2.39), libgcc-s1, ca-certificates, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, xdg-desktop-portal\n\
          Maintainer: Matrix Remote Desktop contributors\nDescription: Instance-bound Matrix Remote Desktop client\n"
     );
     let launcher = format!(
         "[Desktop Entry]\nType=Application\nName=Matrix Remote Desktop ({})\n\
-         Exec=/{install_dir}/matrix-connect /{install_dir}/instance.json\nTerminal=true\nCategories=Network;\n",
+         Exec=/usr/bin/python3 /{install_dir}/client.py /{install_dir}/instance.json\nTerminal=false\nCategories=Network;\n",
         &id[..8]
     );
 
@@ -135,6 +135,14 @@ fn ubuntu(
         tempfile::tempfile_in(parent)?,
         Compression::default(),
     ));
+    let launcher_source = include_bytes!("../../../desktop/ubuntu/client.py");
+    append_file(
+        &mut data,
+        &format!("{install_dir}/client.py"),
+        0o644,
+        launcher_source.len() as u64,
+        &launcher_source[..],
+    )?;
     for path in [
         "opt",
         "opt/matrix-remote-desktop",

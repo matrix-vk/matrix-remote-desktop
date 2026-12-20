@@ -392,6 +392,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 let application = NSApplication.shared
+if CommandLine.arguments.dropFirst().elementsEqual(["--native-capabilities"]) {
+    Task { @MainActor in
+        let capabilities = await nativeScreenCapabilities()
+        if let bytes = try? JSONEncoder().encode(capabilities) {
+            print(String(decoding: bytes, as: UTF8.self))
+        }
+        exit(0)
+    }
+    application.run()
+    exit(0)
+}
 private let delegate = AppDelegate()
 application.setActivationPolicy(.regular)
 application.delegate = delegate

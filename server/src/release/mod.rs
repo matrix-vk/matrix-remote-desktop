@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const SCHEMA_VERSION: u32 = 1;
-const PACKAGING_REVISION: &[u8] = b"mrd-packaging-2";
+const PACKAGING_REVISION: &[u8] = b"mrd-packaging-3";
 const MAX_MANIFEST: usize = 32 * 1024;
 const MAX_ASSET: u64 = 512 * 1024 * 1024;
 const MAX_PACKAGE: u64 = MAX_ASSET + 1024 * 1024;
