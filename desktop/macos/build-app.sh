@@ -21,7 +21,7 @@ install -m 0755 "$client" "$app/Contents/MacOS/matrix-connect"
 install -m 0644 "$source_dir/Info.plist" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
-xcrun swiftc -swift-version 5 -target "$architecture-apple-macos15.0" -O "$source_dir/main.swift" \
+xcrun swiftc -swift-version 5 -target "$architecture-apple-macos15.0" -O "$source_dir/main.swift" "$source_dir/screen.swift" \
   -o "$app/Contents/MacOS/Matrix Remote Desktop"
 plutil -lint "$app/Contents/Info.plist"
 

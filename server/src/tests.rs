@@ -336,7 +336,240 @@ fn tampered_release_cannot_be_published() {
 
 type Connection = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+#[tokio::test]
+async fn assistance_needs_host_approval_and_disconnect_consumes_the_invitation() {
+    use matrix_protocol::{
+        AssistanceAction as Action, AssistanceCommand as Command, AssistanceEvent as Event,
+        AssistanceStatus as Status,
+    };
+
+    async fn send(
+        socket: &mut Connection,
+        action: Action,
+        code: &str,
+        password: &str,
+        request: &str,
+    ) {
+        let command = Command {
+            action: action as i32,
+            code: code.into(),
+            password: password.into(),
+            request_id: request.into(),
+        };
+        socket
+            .send(Message::binary(command.encode_to_vec()))
+            .await
+            .unwrap();
+    }
+
+    async fn next(socket: &mut Connection, status: Status) -> Event {
+        let result = timeout(Duration::from_secs(3), async {
+            loop {
+                match socket.next().await.unwrap().unwrap() {
+                    Message::Binary(bytes) => break Event::decode(bytes).unwrap(),
+                    Message::Ping(_) => socket.flush().await.unwrap(),
+                    _ => panic!("unexpected WebSocket frame"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.status, status as i32);
+        result
+    }
+
+    let app = RunningInstance::start().await;
+    let id = app._deployment.instance_info().instance_id;
+    let mut host = send_hello_with_screen(&app, id, Uuid::new_v4(), true).await;
+    let mut guest = send_hello_with_screen(&app, id, Uuid::new_v4(), true).await;
+    let mut stranger = send_hello(&app, id, Uuid::new_v4()).await;
+    for connection in [&mut host, &mut guest, &mut stranger] {
+        assert!(matches!(receive(connection).await, Message::Binary(_)));
+    }
+
+    send(&mut host, Action::Create, "", "", "").await;
+    let invitation = next(&mut host, Status::Invitation).await;
+    assert_eq!(invitation.code.len(), 8);
+    assert_eq!(invitation.password.len(), 8);
+    send(&mut guest, Action::Join, &invitation.code, "wrong", "").await;
+    next(&mut guest, Status::CredentialsUnavailable).await;
+    send(
+        &mut guest,
+        Action::Join,
+        &invitation.code,
+        &invitation.password,
+        "",
+    )
+    .await;
+    let pending = next(&mut guest, Status::AwaitingHost).await;
+    assert_eq!(
+        next(&mut host, Status::LocalApprovalNeeded)
+            .await
+            .request_id,
+        pending.request_id
+    );
+
+    send(&mut guest, Action::AcceptView, "", "", &pending.request_id).await;
+    send(&mut guest, Action::Create, "", "", "").await;
+    next(&mut guest, Status::Busy).await;
+    send(&mut stranger, Action::End, "", "", &pending.request_id).await;
+    send(
+        &mut stranger,
+        Action::Join,
+        &invitation.code,
+        &invitation.password,
+        "",
+    )
+    .await;
+    next(&mut stranger, Status::CredentialsUnavailable).await;
+
+    send(&mut host, Action::AcceptView, "", "", &pending.request_id).await;
+    let upload = next(&mut host, Status::ViewingApproved).await;
+    let download = next(&mut guest, Status::ViewingApproved).await;
+    assert!(upload.screen_sender);
+    assert!(!download.screen_sender);
+    assert_ne!(upload.screen_ticket, download.screen_ticket);
+    let screen_url = format!(
+        "{}{}",
+        app.public.replacen("http:", "ws:", 1),
+        matrix_protocol::SCREEN_PATH
+    );
+    async fn open_screen(url: &str, ticket: Uuid) -> Connection {
+        let (mut connection, _) = connect_async(url).await.unwrap();
+        connection
+            .send(Message::binary(ticket.as_bytes().to_vec()))
+            .await
+            .unwrap();
+        connection
+    }
+    let host_ticket = Uuid::parse_str(&upload.screen_ticket).unwrap();
+    let guest_ticket = Uuid::parse_str(&download.screen_ticket).unwrap();
+    let mut screen_host = open_screen(&screen_url, host_ticket).await;
+    assert!(
+        timeout(Duration::from_millis(100), screen_host.next())
+            .await
+            .is_err()
+    );
+    let mut screen_guest = open_screen(&screen_url, guest_ticket).await;
+    assert!(matches!(receive(&mut screen_host).await, Message::Binary(data) if data.is_empty()));
+    assert!(matches!(receive(&mut screen_guest).await, Message::Binary(data) if data.is_empty()));
+    let mut replay = open_screen(&screen_url, host_ticket).await;
+    assert!(!matches!(
+        timeout(Duration::from_secs(2), replay.next())
+            .await
+            .unwrap(),
+        Some(Ok(Message::Binary(_)))
+    ));
+    let frame = vec![42; matrix_protocol::SCREEN_FRAME_BYTES];
+    screen_host
+        .send(Message::binary(frame.clone()))
+        .await
+        .unwrap();
+    let Message::Binary(actual) = receive(&mut screen_guest).await else {
+        panic!("expected frame")
+    };
+    assert_eq!(actual.as_ref(), frame.as_slice());
+    let input = matrix_protocol::ScreenInput {
+        kind: matrix_protocol::ScreenInputKind::Character as i32,
+        x: 0,
+        y: 0,
+        character: u32::from('x'),
+    };
+    assert!(!download.screen_control);
+    screen_guest
+        .send(Message::binary(input.encode_to_vec()))
+        .await
+        .unwrap();
+    assert!(!matches!(
+        timeout(Duration::from_secs(2), screen_host.next())
+            .await
+            .unwrap(),
+        Some(Ok(Message::Binary(_)))
+    ));
+    next(&mut host, Status::Closed).await;
+    next(&mut guest, Status::Closed).await;
+    host.close(None).await.unwrap();
+    assert!(!matches!(
+        timeout(Duration::from_secs(2), screen_guest.next())
+            .await
+            .unwrap(),
+        Some(Ok(Message::Binary(_)))
+    ));
+    send(
+        &mut guest,
+        Action::Join,
+        &invitation.code,
+        &invitation.password,
+        "",
+    )
+    .await;
+    next(&mut guest, Status::CredentialsUnavailable).await;
+
+    let mut host = send_hello_with_screen(&app, id, Uuid::new_v4(), true).await;
+    assert!(matches!(receive(&mut host).await, Message::Binary(_)));
+    send(&mut host, Action::Create, "", "", "").await;
+    let invitation = next(&mut host, Status::Invitation).await;
+    send(
+        &mut guest,
+        Action::Join,
+        &invitation.code,
+        &invitation.password,
+        "",
+    )
+    .await;
+    let pending = next(&mut guest, Status::AwaitingHost).await;
+    next(&mut host, Status::LocalApprovalNeeded).await;
+    send(
+        &mut host,
+        Action::AcceptControl,
+        "",
+        "",
+        &pending.request_id,
+    )
+    .await;
+    let upload = next(&mut host, Status::ViewingApproved).await;
+    let download = next(&mut guest, Status::ViewingApproved).await;
+    assert!(upload.screen_control && download.screen_control);
+    let mut screen_host =
+        open_screen(&screen_url, Uuid::parse_str(&upload.screen_ticket).unwrap()).await;
+    let mut screen_guest = open_screen(
+        &screen_url,
+        Uuid::parse_str(&download.screen_ticket).unwrap(),
+    )
+    .await;
+    assert!(matches!(receive(&mut screen_host).await, Message::Binary(data) if data.is_empty()));
+    assert!(matches!(receive(&mut screen_guest).await, Message::Binary(data) if data.is_empty()));
+    screen_guest
+        .send(Message::binary(input.encode_to_vec()))
+        .await
+        .unwrap();
+    let Message::Binary(payload) = receive(&mut screen_host).await else {
+        panic!("expected forwarded input")
+    };
+    assert_eq!(
+        matrix_protocol::ScreenInput::decode(payload).unwrap(),
+        input
+    );
+    host.close(None).await.unwrap();
+    next(&mut guest, Status::Closed).await;
+    assert!(!matches!(
+        timeout(Duration::from_secs(2), screen_guest.next())
+            .await
+            .unwrap(),
+        Some(Ok(Message::Binary(_)))
+    ));
+}
+
 async fn send_hello(app: &RunningInstance, instance: Uuid, installation: Uuid) -> Connection {
+    send_hello_with_screen(app, instance, installation, false).await
+}
+
+async fn send_hello_with_screen(
+    app: &RunningInstance,
+    instance: Uuid,
+    installation: Uuid,
+    screen_stream: bool,
+) -> Connection {
     let (mut socket, _) = connect_async(&app.websocket).await.unwrap();
     let hello = Hello {
         instance_id: instance.as_bytes().to_vec(),
@@ -345,6 +578,7 @@ async fn send_hello(app: &RunningInstance, instance: Uuid, installation: Uuid) -
         platform: Platform::Windows as i32,
         protocol_min: VERSION,
         protocol_max: VERSION,
+        screen_stream,
     };
     socket
         .send(Message::binary(hello.encode_to_vec()))

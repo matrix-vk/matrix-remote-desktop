@@ -1,7 +1,9 @@
+mod assistance;
 mod clients;
 mod control;
 mod deployment;
 mod release;
+mod screen;
 #[cfg(test)]
 mod tests;
 mod web;
@@ -26,7 +28,9 @@ struct ServerState {
     download_page: String,
     admin_hosts: Vec<http::uri::Authority>,
     clients: Mutex<clients::Clients>,
+    assistance: Mutex<assistance::Assistance>,
     control_slots: Arc<Semaphore>,
+    screen_slots: Arc<Semaphore>,
 }
 
 impl ServerState {
@@ -59,7 +63,9 @@ impl ServerState {
                 .to_string(),
             admin_hosts: deployment.admin_hosts.clone(),
             clients: Mutex::new(clients::Clients::default()),
+            assistance: Mutex::new(assistance::Assistance::default()),
             control_slots: Arc::new(Semaphore::new(MAX_CONTROL_CONNECTIONS)),
+            screen_slots: Arc::new(Semaphore::new(32)),
         }))
     }
 
@@ -71,6 +77,12 @@ impl ServerState {
 
     fn clients(&self) -> std::sync::MutexGuard<'_, clients::Clients> {
         self.clients.lock().expect("client registry lock poisoned")
+    }
+
+    fn assistance(&self) -> std::sync::MutexGuard<'_, assistance::Assistance> {
+        self.assistance
+            .lock()
+            .expect("assistance registry lock poisoned")
     }
 }
 
@@ -101,6 +113,7 @@ async fn main() -> Result<()> {
         loop {
             timer.tick().await;
             state.clients().expire();
+            state.assistance().expire();
         }
     };
 

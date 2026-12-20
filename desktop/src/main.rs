@@ -1,5 +1,10 @@
 use std::fs::{self, File};
-use std::io::{Read, Write};
+mod assistance;
+mod screen_worker;
+#[cfg(target_os = "windows")]
+mod windows_screen;
+
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,12 +12,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use matrix_protocol::{
-    CONTROL_PATH, Hello, INSTANCE_PATH, InstanceBinding, InstanceInfo, MAX_CONTROL_MESSAGE,
-    Platform, VERSION, Welcome, supports_version,
+    AssistanceEvent, CONTROL_PATH, Hello, INSTANCE_PATH, InstanceBinding, InstanceInfo,
+    MAX_CONTROL_MESSAGE, Platform, VERSION, Welcome, supports_version,
 };
 use prost::Message as _;
 use rustls_platform_verifier::BuilderVerifierExt;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use uuid::Uuid;
@@ -30,7 +35,18 @@ async fn main() -> Result<()> {
         args.next().is_none(),
         "usage: matrix-connect [instance.json]"
     );
+    if source.as_deref() == Some(std::ffi::OsStr::new("--screen-worker")) {
+        return screen_worker::run().await;
+    }
+    let native_screen = source.as_deref() == Some(std::ffi::OsStr::new("--assist-screen-stdin"));
+    let mut command_input = None;
     let binding = match source {
+        Some(source) if source == "--assist-stdin" || source == "--assist-screen-stdin" => {
+            let mut input = BufReader::new(std::io::stdin());
+            let document = assistance::read_line(&mut input, MAX_INSTANCE_DOCUMENT)?;
+            command_input = Some(input);
+            read_binding(document.as_slice())?
+        }
         Some(source) if source == "--binding-stdin" => read_binding(std::io::stdin().lock())?,
         Some(path) => open_binding(&PathBuf::from(path))?,
         None if cfg!(windows) => {
@@ -39,13 +55,7 @@ async fn main() -> Result<()> {
         None => bail!("usage: matrix-connect <instance.json>"),
     };
 
-    // Keep the prototype on the provider already selected by the HTTP stack.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()?
-        .with_platform_verifier()?
-        .with_no_client_auth();
+    let tls = verified_tls()?;
     let http = reqwest::Client::builder()
         .use_preconfigured_tls(tls.clone())
         .https_only(true)
@@ -70,12 +80,26 @@ async fn main() -> Result<()> {
             ws_url.as_str(),
             Some(ws_config),
             false,
-            Some(tokio_tungstenite::Connector::Rustls(Arc::new(tls))),
+            Some(tokio_tungstenite::Connector::Rustls(Arc::new(tls.clone()))),
         ),
     )
     .await
     .context("control connection timed out")?
     .map_err(|_| anyhow::anyhow!("control connection failed during WSS handshake"))?;
+
+    #[cfg(target_os = "windows")]
+    let (mut terminal, terminal_commands) = if command_input.is_none() {
+        match windows_screen::Terminal::open() {
+            Some((terminal, commands)) => (Some(terminal), Some(commands)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    #[cfg(target_os = "windows")]
+    let screen_stream = terminal.is_some() || native_screen;
+    #[cfg(not(target_os = "windows"))]
+    let screen_stream = native_screen;
 
     let hello = Hello {
         instance_id: binding.instance_id.as_bytes().to_vec(),
@@ -84,6 +108,7 @@ async fn main() -> Result<()> {
         platform: platform()? as i32,
         protocol_min: VERSION,
         protocol_max: VERSION,
+        screen_stream,
     };
     timeout(
         IO_TIMEOUT,
@@ -112,20 +137,62 @@ async fn main() -> Result<()> {
         binding.public_base_url.origin().ascii_serialization()
     );
 
+    let commands = if welcome.assistance_signaling {
+        command_input.map(assistance::commands)
+    } else {
+        None
+    };
+    if commands.is_some() {
+        println!("MATRIX_ASSISTANCE_READY");
+    }
+    #[cfg(target_os = "windows")]
+    let mut commands = commands.or_else(|| {
+        welcome
+            .assistance_signaling
+            .then_some(terminal_commands)
+            .flatten()
+    });
+    #[cfg(not(target_os = "windows"))]
+    let mut commands = commands;
     let listen = async {
+        let mut deadline = Instant::now() + LIVENESS_TIMEOUT;
         loop {
-            match timeout(LIVENESS_TIMEOUT, socket.next())
-                .await
-                .context("server heartbeat timed out")?
-            {
-                Some(Ok(Message::Ping(_))) => {
-                    // Tungstenite queues the matching pong when it reads the ping.
-                    timeout(IO_TIMEOUT, socket.flush())
-                        .await
-                        .context("heartbeat response timed out")??;
+            tokio::select! {
+                _ = sleep_until(deadline) => bail!("server heartbeat timed out"),
+                message = socket.next() => {
+                    match message {
+                        Some(Ok(Message::Ping(_))) => {
+                            // Tungstenite queues the matching pong when it reads the ping.
+                            timeout(IO_TIMEOUT, socket.flush()).await.context("heartbeat response timed out")??;
+                            deadline = Instant::now() + LIVENESS_TIMEOUT;
+                        }
+                        Some(Ok(Message::Binary(bytes))) if commands.is_some() => {
+                            let event = AssistanceEvent::decode(bytes).context("invalid assistance event")?;
+                            #[cfg(target_os = "windows")]
+                            if let Some(terminal) = terminal.as_mut() {
+                                terminal.receive(event, &binding, &tls);
+                                continue;
+                            }
+                            assistance::publish(event)?;
+                        }
+                        Some(Ok(Message::Close(_))) | None => bail!("server closed the control connection"),
+                        _ => bail!("unexpected control response or disconnected transport"),
+                    }
                 }
-                Some(Ok(Message::Close(_))) | None => bail!("server closed the control connection"),
-                _ => bail!("unexpected control response or disconnected transport"),
+                command = async {
+                    match &mut commands {
+                        Some(commands) => commands.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let Some(command) = command else {
+                        return Ok(());
+                    };
+                    let bytes = command.encode_to_vec();
+                    ensure!(bytes.len() <= matrix_protocol::MAX_ASSISTANCE_MESSAGE, "desktop command is too large");
+                    timeout(IO_TIMEOUT, socket.send(Message::binary(bytes)))
+                        .await.context("assistance command timed out")??;
+                }
             }
         }
     };
@@ -137,6 +204,18 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn verified_tls() -> Result<rustls::ClientConfig> {
+    // Keep the prototype on the provider already selected by the HTTP stack.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    Ok(
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()?
+            .with_platform_verifier()?
+            .with_no_client_auth(),
+    )
 }
 
 fn open_binding(path: &Path) -> Result<InstanceBinding> {

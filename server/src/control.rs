@@ -6,7 +6,8 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::response::{IntoResponse, Response};
 use http::{HeaderMap, StatusCode, header};
 use matrix_protocol::{
-    Hello, MAX_CONTROL_MESSAGE, Platform, VERSION, Welcome, supports_version, valid_release_version,
+    AssistanceCommand, Hello, MAX_ASSISTANCE_MESSAGE, MAX_CONTROL_MESSAGE, Platform, VERSION,
+    Welcome, supports_version, valid_release_version,
 };
 use prost::Message as _;
 use tokio::time::{Instant, MissedTickBehavior, timeout, timeout_at};
@@ -48,13 +49,14 @@ struct Registration<'a> {
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
+        self.state.assistance().disconnect(self.installation_id);
         self.state.clients().disconnect(self.installation_id);
     }
 }
 
 async fn serve(mut socket: WebSocket, state: &ServerState) {
     let candidate = read_hello(&mut socket, state.instance.instance_id).await;
-    let (installation_id, platform, version) = match candidate {
+    let (installation_id, platform, version, screen_stream) = match candidate {
         Ok(valid) => valid,
         Err(reason) => return close(&mut socket, reason).await,
     };
@@ -65,10 +67,12 @@ async fn serve(mut socket: WebSocket, state: &ServerState) {
         state,
         installation_id,
     };
+    let mut assistance_events = state.assistance().register(installation_id, screen_stream);
 
     let welcome = Welcome {
         instance_id: state.instance.instance_id.as_bytes().to_vec(),
         protocol_version: VERSION,
+        assistance_signaling: true,
     };
     if !matches!(
         timeout(
@@ -90,6 +94,12 @@ async fn serve(mut socket: WebSocket, state: &ServerState) {
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => return,
+            Some(event) = assistance_events.recv() => {
+                if !matches!(timeout_at(deadline.min(Instant::now() + SEND_TIMEOUT),
+                    socket.send(Message::binary(event.encode_to_vec()))).await, Ok(Ok(()))) {
+                    return;
+                }
+            }
             _ = heartbeat.tick() => {
                 sequence += 1;
                 let payload = sequence.to_be_bytes();
@@ -108,6 +118,12 @@ async fn serve(mut socket: WebSocket, state: &ServerState) {
                     }
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(Message::Binary(bytes))) if bytes.len() <= MAX_ASSISTANCE_MESSAGE => {
+                    let Ok(command) = AssistanceCommand::decode(bytes) else {
+                        return close(&mut socket, "invalid_assistance_command").await;
+                    };
+                    state.assistance().handle(installation_id, command);
+                }
                 _ => return close(&mut socket, "unexpected_control_message").await,
             }
         }
@@ -117,7 +133,7 @@ async fn serve(mut socket: WebSocket, state: &ServerState) {
 async fn read_hello(
     socket: &mut WebSocket,
     instance_id: Uuid,
-) -> Result<(Uuid, Platform, String), &'static str> {
+) -> Result<(Uuid, Platform, String, bool), &'static str> {
     let Ok(Some(Ok(Message::Binary(bytes)))) = timeout(HELLO_TIMEOUT, socket.recv()).await else {
         return Err("hello_required");
     };
@@ -135,7 +151,12 @@ async fn read_hello(
         return Err("invalid_hello");
     }
     let platform = Platform::try_from(hello.platform).map_err(|_| "invalid_hello")?;
-    Ok((installation_id, platform, hello.client_version))
+    Ok((
+        installation_id,
+        platform,
+        hello.client_version,
+        hello.screen_stream,
+    ))
 }
 
 async fn close(socket: &mut WebSocket, reason: &'static str) {

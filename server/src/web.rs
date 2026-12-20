@@ -8,7 +8,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{any, get};
 use axum::{Json, Router};
 use http::{HeaderValue, StatusCode, header, uri::Authority};
-use matrix_protocol::{CONTROL_PATH, INSTANCE_PATH, InstanceInfo};
+use matrix_protocol::{CONTROL_PATH, INSTANCE_PATH, InstanceInfo, SCREEN_PATH};
 use serde::Serialize;
 use tokio_util::io::ReaderStream;
 
@@ -45,6 +45,7 @@ pub(crate) fn public_router(state: Arc<ServerState>) -> Router {
         .route("/api/v1/releases", get(public_release))
         .route("/downloads/{version}/{platform}/{arch}", get(download))
         .route(CONTROL_PATH, any(control::upgrade))
+        .route(SCREEN_PATH, any(crate::screen::upgrade))
         .with_state(state)
         .layer(from_fn(response_headers))
 }
