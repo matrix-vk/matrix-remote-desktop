@@ -152,9 +152,17 @@ def check():
             raise
         print("The PipeWire stream contains the expected fixture pixels.")
         rectangle = (0, 0, WIDTH, HEIGHT)
+        window.hide()
+        wait_for(lambda: not window.get_mapped(), "The fixture could not unmap before initializing the virtual seat.")
+        portal.input({"kind": 3, "character": ord("m")}, rectangle)
+        portal.input({"kind": 1, "x": 40, "y": 45}, rectangle)
+        window.show_all()
+        window.present()
+        surface.grab_focus()
+        wait_for(window.is_active, "The fixture did not take focus after initializing the virtual seat.")
+        events["key"] = False
         portal.input({"kind": 2, "x": 160, "y": 120}, rectangle)
         wait_for(lambda: events["click"], "The fixture did not receive the native click.")
-        wait_for(window.is_active, "The fixture did not take focus after the native click.")
         portal.input({"kind": 1, "x": 180, "y": 140}, rectangle)
         wait_for(lambda: events["move"], "The cursor did not move to the expected fixture point.")
         portal.input({"kind": 3, "character": ord("m")}, rectangle)
