@@ -6,10 +6,9 @@ import threading
 import time
 from pathlib import Path
 
-import pyatspi
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop" / "ubuntu"))
 from client import FRAME_BYTES, HEIGHT, WIDTH, Gdk, GLib, Gst, Gtk, Portal, capture_pipeline
+import pyatspi
 
 
 def children(node):

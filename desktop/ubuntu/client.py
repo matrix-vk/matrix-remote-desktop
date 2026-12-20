@@ -14,6 +14,7 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gst", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk
 
@@ -208,6 +209,7 @@ class Stream:
         self.image = None
         self.last_move = 0
         self.last_frame = time.monotonic()
+        self.latest_frame = None
         self.ready = False
         self.output = queue.Queue(2)
         self.deliveries = threading.BoundedSemaphore(2)
@@ -303,12 +305,16 @@ class Stream:
             return False
         sample = self.pipeline.get_by_name("frames").emit("try-pull-sample", 0)
         if not sample:
-            if time.monotonic() - self.last_frame > 8:
+            age = time.monotonic() - self.last_frame
+            if self.latest_frame is not None and age >= 2:
+                # GNOME can stop producing buffers until the selected display changes.
+                self.send(self.latest_frame)
+                self.last_frame = time.monotonic()
+            elif self.latest_frame is None and age > 8:
                 self.timer = None
                 self.close()
                 return False
             return True
-        self.last_frame = time.monotonic()
         caps = self.pipeline.get_by_name("capture").get_static_pad("src").get_current_caps()
         if not caps:
             return True
@@ -332,7 +338,9 @@ class Stream:
         self.rectangle = (WIDTH - width) // 2, (HEIGHT - height) // 2, width, height
         data = sample.get_buffer()
         if data.get_size() == FRAME_BYTES:
-            self.send(data.extract_dup(0, FRAME_BYTES))
+            self.latest_frame = data.extract_dup(0, FRAME_BYTES)
+            self.last_frame = time.monotonic()
+            self.send(self.latest_frame)
         return True
 
     def show(self):
@@ -487,7 +495,7 @@ class Client:
     def update_controls(self):
         for widget in [self.issue, self.code, self.password, self.join_button, self.reveal]:
             widget.set_sensitive(self.connected and not self.request)
-        self.end.set_sensitive(bool(self.request))
+        self.end.set_sensitive(bool(self.request or self.invitation))
 
     def approve(self, control):
         self.set_prompt(False)
@@ -514,6 +522,7 @@ class Client:
             self.reveal.set_active(False)
             self.invite_label.set_text("")
             self.status.set_text("邀请码已生成。")
+            self.update_controls()
         elif status in (2, 3):
             self.request = event["request_id"]
             self.invitation = ""
