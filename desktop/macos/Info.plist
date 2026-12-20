@@ -24,7 +24,7 @@
     <dict>
       <key>UTTypeIdentifier</key><string>org.matrixremotedesktop.connection</string>
       <key>UTTypeDescription</key><string>Matrix Remote Desktop Connection</string>
-      <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>mrdconnect</string></array></dict>
     </dict>

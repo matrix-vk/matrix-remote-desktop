@@ -66,10 +66,7 @@ def macos_trust(ca):
     try:
         yield
     finally:
-        try:
-            run("sudo", "-n", "security", "remove-trusted-cert", "-d", ca)
-        finally:
-            run("sudo", "-n", "security", "delete-certificate", "-Z", fingerprint, SYSTEM_KEYCHAIN)
+        run("sudo", "-n", "security", "delete-certificate", "-Z", fingerprint, SYSTEM_KEYCHAIN)
 
 
 def prepare_assets(openssl, temporary, asset, platform_name, arch, version):
@@ -229,16 +226,52 @@ async def verify_macos(instances, packages, scratch, ca, arch):
         documents.append(document)
         apps.append(app)
 
-    applications = scratch / "Applications"
-    applications.mkdir()
+    applications = Path.home() / "Applications"
+    applications.mkdir(exist_ok=True)
     app = applications / APP
+    require(not app.exists() and not app.is_symlink(), "Acceptance runner already has a Matrix application")
     run("ditto", apps[0], app)
-    with macos_trust(ca):
-        run(LSREGISTER, "-f", app)
-        try:
-            await check_pair(instances, "macos", lambda index: run("open", documents[index]))
-        finally:
-            run(LSREGISTER, "-u", app)
+    try:
+        with macos_trust(ca):
+            run(LSREGISTER, "-f", app)
+            try:
+                check_macos_handler(app, documents, scratch)
+                await check_pair(instances, "macos", lambda index: run("open", documents[index]))
+            finally:
+                run(LSREGISTER, "-u", app)
+    finally:
+        shutil.rmtree(app)
+
+
+def check_macos_handler(app, documents, scratch):
+    probe = scratch / "check-handler.swift"
+    probe.write_text(
+        r"""
+import AppKit
+import Darwin
+import UniformTypeIdentifiers
+
+let app = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath().path
+let documents = CommandLine.arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
+for _ in 0..<40 {
+    if documents.allSatisfy({
+        NSWorkspace.shared.urlForApplication(toOpen: $0)?.resolvingSymlinksInPath().path == app
+    }) {
+        print("LaunchServices selects Matrix Remote Desktop for both downloaded documents")
+        exit(0)
+    }
+    Thread.sleep(forTimeInterval: 0.25)
+}
+for document in documents {
+    let handler = NSWorkspace.shared.urlForApplication(toOpen: document)?.lastPathComponent ?? "none"
+    let type = (try? document.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.identifier ?? "unknown"
+    print("Unexpected LaunchServices selection: \(handler), document type: \(type)")
+}
+exit(1)
+""",
+        encoding="utf-8",
+    )
+    run("xcrun", "swift", probe, app, *documents, timeout=45)
 
 
 async def verify_ubuntu(instances, packages, scratch, ca):
