@@ -184,5 +184,5 @@ jobs:
           gdbus wait --session --timeout 20 org.gnome.Mutter.RemoteDesktop
           gdbus wait --session --timeout 20 org.gnome.Mutter.ScreenCast
           test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-          /usr/bin/python3 scripts/check-wayland-screen.py
+          /usr/bin/python3 -u scripts/check-wayland-screen.py
           BASH

@@ -1,8 +1,8 @@
 """Exercise the production capture and control adapters on an isolated GNOME display."""
 
 import os
+import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -10,7 +10,6 @@ import gi
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop" / "ubuntu"))
 from client import FRAME_BYTES, HEIGHT, WIDTH, Gdk, GLib, Gst, Gtk, Portal, capture_pipeline
-import pyatspi
 
 
 def children(node):
@@ -21,8 +20,10 @@ def children(node):
             yield from children(child)
 
 
-def consent(portal):
+def consent():
     # Use the actual portal dialog in the disposable display. The test never saves a grant.
+    import pyatspi
+
     deadline = time.monotonic() + 20
     delivered = False
     toggle_requested = False
@@ -60,7 +61,7 @@ def consent(portal):
     finally:
         if not delivered:
             print(f"The GNOME screen-sharing dialog did not accept consent. Widgets: {dialog_widgets}", file=sys.stderr)
-            GLib.idle_add(portal.close)
+            raise SystemExit(1)
 
 
 def wait_for(predicate, message):
@@ -75,10 +76,13 @@ def wait_for(predicate, message):
     raise RuntimeError(message)
 
 
-def check():
+def require_disposable_display():
     if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.environ.get("WAYLAND_DISPLAY") != "mrd-acceptance"):
         raise RuntimeError("This check requires the disposable Wayland display created by the workflow.")
+
+
+def check():
     gi.require_foreign("cairo")
     Gst.init(None)
     window = Gtk.Window(title="Matrix Wayland acceptance fixture")
@@ -117,9 +121,23 @@ def check():
 
     portal = Portal(True, lambda: None)
     pipeline = None
+    approver = subprocess.Popen([sys.executable, "-u", __file__, "--consent"])
+    approval_timer = None
+
+    def cancel_if_approver_failed():
+        nonlocal approval_timer
+        result = approver.poll()
+        if result is None:
+            return True
+        approval_timer = None
+        if result != 0:
+            portal.close()
+        return False
+
     try:
-        threading.Thread(target=consent, args=(portal,), daemon=True).start()
+        approval_timer = GLib.timeout_add(200, cancel_if_approver_failed)
         portal.start()
+        print("The GNOME dialog granted screen sharing and control.")
         if tuple(portal.logical_size) != (1280, 720):
             raise RuntimeError(f"Unexpected test monitor size: {portal.logical_size}")
         pipeline = capture_pipeline(portal)
@@ -172,6 +190,11 @@ def check():
         print(f"Fixture pointer events: {pointer_events[-8:]}; active: {window.is_active()}", file=sys.stderr)
         raise
     finally:
+        if approval_timer is not None:
+            GLib.source_remove(approval_timer)
+        if approver.poll() is None:
+            approver.terminate()
+        approver.wait(timeout=5)
         if pipeline is not None:
             pipeline.set_state(Gst.State.NULL)
         portal.close()
@@ -179,4 +202,8 @@ def check():
 
 
 if __name__ == "__main__":
-    check()
+    require_disposable_display()
+    if sys.argv[1:] == ["--consent"]:
+        consent()
+    else:
+        check()
